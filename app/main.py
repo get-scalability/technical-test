@@ -40,149 +40,144 @@ def process_push_job(job_id: str):
         if not push_job:
             raise HTTPException(status_code=404, detail="Job not found")
 
-        db = Session()
+    db = Session()
 
-        # Retrieve profiles from the database for this job
-        job_contacts = db.query(Contact).filter(Contact.job_id == int(job_id)).all()
+    # Retrieve profiles from the database for this job
+    job_contacts = db.query(Contact).filter(Contact.job_id == int(job_id)).all()
 
-        # Step 1: Pull all contacts from HubSpot
-        hubspot_contacts = hubspot.get_all_contacts()
+    # Step 1: Pull all contacts from HubSpot
+    hubspot_contacts = hubspot.get_all_contacts()
 
-        # Step 2: Match profiles to existing contacts
-        matched_contacts = []
-        new_profiles = []
+    # Step 2: Match profiles to existing contacts
+    matched_contacts = []
+    new_profiles = []
 
-        for profile_contact in job_contacts:
-            matched = False
-            matched_hubspot_contact = None
+    for profile_contact in job_contacts:
+        matched = False
+        matched_hubspot_contact = None
 
-            for hubspot_contact in hubspot_contacts:
-                if matched:
-                    break
+        for hubspot_contact in hubspot_contacts:
+            if matched:
+                break
 
-                # 1. Try to match by LinkedIn ID
-                elif (
-                    not matched
-                    and profile_contact.linkedin_id
-                    and hubspot_contact["properties"].get("linkedin_id")
-                    == profile_contact.linkedin_id
+            # 1. Try to match by LinkedIn ID
+            elif (
+                not matched
+                and profile_contact.linkedin_id
+                and hubspot_contact["properties"].get("linkedin_id")
+                == profile_contact.linkedin_id
+            ):
+                matched_hubspot_contact = hubspot_contact
+                matched = True
+            # 2. Try to match by email
+            elif (
+                not matched
+                and profile_contact.email
+                and hubspot_contact["properties"].get("email") == profile_contact.email
+            ):
+                matched_hubspot_contact = hubspot_contact
+                matched = True
+            # 3. Try to match by first_name + last_name
+            elif (
+                not matched and profile_contact.first_name and profile_contact.last_name
+            ):
+                hubspot_first = (
+                    hubspot_contact["properties"].get("firstname", "").lower()
+                )
+                hubspot_last = hubspot_contact["properties"].get("lastname", "").lower()
+                if (
+                    hubspot_first == profile_contact.first_name.lower()
+                    and hubspot_last == profile_contact.last_name.lower()
                 ):
                     matched_hubspot_contact = hubspot_contact
                     matched = True
-                # 2. Try to match by email
-                elif (
-                    not matched
-                    and profile_contact.email
-                    and hubspot_contact["properties"].get("email")
-                    == profile_contact.email
-                ):
-                    matched_hubspot_contact = hubspot_contact
-                    matched = True
-                # 3. Try to match by first_name + last_name
-                elif (
-                    not matched
-                    and profile_contact.first_name
-                    and profile_contact.last_name
-                ):
-                    hubspot_first = (
-                        hubspot_contact["properties"].get("firstname", "").lower()
-                    )
-                    hubspot_last = (
-                        hubspot_contact["properties"].get("lastname", "").lower()
-                    )
-                    if (
-                        hubspot_first == profile_contact.first_name.lower()
-                        and hubspot_last == profile_contact.last_name.lower()
-                    ):
-                        matched_hubspot_contact = hubspot_contact
-                        matched = True
 
-            # Process the match if found
-            if matched and matched_hubspot_contact:
-                # Store the matched hubspot contact for later upsert
-                matched_contacts.append((profile_contact, matched_hubspot_contact))
-            else:
-                new_profiles.append(profile_contact)
+        # Process the match if found
+        if matched and matched_hubspot_contact:
+            # Store the matched hubspot contact for later upsert
+            matched_contacts.append((profile_contact, matched_hubspot_contact))
+        else:
+            new_profiles.append(profile_contact)
 
-        # Step 4: Update existing contacts in HubSpot
-        updated_count = 0
-        for profile_contact, matched_hubspot_contact in matched_contacts:
-            contact_data = {
-                "first_name": profile_contact.first_name
-                or matched_hubspot_contact["properties"].get("firstname"),
-                "last_name": profile_contact.last_name
-                or matched_hubspot_contact["properties"].get("lastname"),
-                "email": profile_contact.email
-                or matched_hubspot_contact["properties"].get("email"),
-                "linkedin_id": profile_contact.linkedin_id
-                or matched_hubspot_contact["properties"].get("linkedin_id"),
-                "phone": profile_contact.phone
-                or matched_hubspot_contact["properties"].get("phone"),
-                "company": profile_contact.company
-                or matched_hubspot_contact["properties"].get("company"),
-            }
+    # Step 4: Update existing contacts in HubSpot
+    updated_count = 0
+    for profile_contact, matched_hubspot_contact in matched_contacts:
+        contact_data = {
+            "first_name": profile_contact.first_name
+            or matched_hubspot_contact["properties"].get("firstname"),
+            "last_name": profile_contact.last_name
+            or matched_hubspot_contact["properties"].get("lastname"),
+            "email": profile_contact.email
+            or matched_hubspot_contact["properties"].get("email"),
+            "linkedin_id": profile_contact.linkedin_id
+            or matched_hubspot_contact["properties"].get("linkedin_id"),
+            "phone": profile_contact.phone
+            or matched_hubspot_contact["properties"].get("phone"),
+            "company": profile_contact.company
+            or matched_hubspot_contact["properties"].get("company"),
+        }
 
-            hubspot_id = matched_hubspot_contact["id"]
-            # Update in HubSpot
-            hubspot.update_contact(hubspot_id, contact_data)
+        hubspot_id = matched_hubspot_contact["id"]
+        # Update in HubSpot
+        hubspot.update_contact(hubspot_id, contact_data)
 
-            # Update profile_contact with hubspot_id and mark as completed
-            profile_contact.hubspot_id = hubspot_id
-            profile_contact.first_name = contact_data["first_name"]
-            profile_contact.last_name = contact_data["last_name"]
-            profile_contact.email = contact_data["email"]
-            profile_contact.linkedin_id = contact_data["linkedin_id"]
-            profile_contact.phone = contact_data["phone"]
-            profile_contact.company = contact_data["company"]
-            profile_contact.status = "completed"
-            db.commit()
-            updated_count += 1
-
-        # Step 5: Create new contacts in HubSpot
-        created_count = 0
-        for profile_contact in new_profiles:
-            contact_data = {
-                "first_name": profile_contact.first_name,
-                "last_name": profile_contact.last_name,
-                "email": profile_contact.email,
-                "linkedin_id": profile_contact.linkedin_id,
-                "phone": profile_contact.phone,
-                "company": profile_contact.company,
-            }
-
-            # Create in HubSpot
-            hubspot_contact = hubspot.create_contact(contact_data)
-
-            # Update the existing contact record with hubspot_id and mark as completed
-            profile_contact.hubspot_id = hubspot_contact["id"]
-            profile_contact.first_name = contact_data["first_name"]
-            profile_contact.last_name = contact_data["last_name"]
-            profile_contact.email = contact_data["email"]
-            profile_contact.linkedin_id = contact_data["linkedin_id"]
-            profile_contact.phone = contact_data["phone"]
-            profile_contact.company = contact_data["company"]
-            profile_contact.status = "completed"
-            db.commit()
-            db.refresh(profile_contact)
-            created_count += 1
-
-        # Ensure all upserted contacts are marked as completed
-        all_upserted_contacts = (
-            db.query(Contact)
-            .filter(Contact.job_id == int(job_id), Contact.hubspot_id.isnot(None))
-            .all()
-        )
-        for contact in all_upserted_contacts:
-            contact.status = "completed"
-
-        # Update push job status to completed
-        push_job.status = "completed"
-        push_job.created_count = created_count
-        push_job.updated_count = updated_count
-        push_job.updated_at = datetime.now()
-
+        # Update profile_contact with hubspot_id and mark as completed
+        profile_contact.hubspot_id = hubspot_id
+        profile_contact.first_name = contact_data["first_name"]
+        profile_contact.last_name = contact_data["last_name"]
+        profile_contact.email = contact_data["email"]
+        profile_contact.linkedin_id = contact_data["linkedin_id"]
+        profile_contact.phone = contact_data["phone"]
+        profile_contact.company = contact_data["company"]
+        profile_contact.status = "completed"
         db.commit()
-        db.close()
+        updated_count += 1
+
+    # Step 5: Create new contacts in HubSpot
+    created_count = 0
+    for profile_contact in new_profiles:
+        contact_data = {
+            "first_name": profile_contact.first_name,
+            "last_name": profile_contact.last_name,
+            "email": profile_contact.email,
+            "linkedin_id": profile_contact.linkedin_id,
+            "phone": profile_contact.phone,
+            "company": profile_contact.company,
+        }
+
+        # Create in HubSpot
+        hubspot_contact = hubspot.create_contact(contact_data)
+
+        # Update the existing contact record with hubspot_id and mark as completed
+        profile_contact.hubspot_id = hubspot_contact["id"]
+        profile_contact.first_name = contact_data["first_name"]
+        profile_contact.last_name = contact_data["last_name"]
+        profile_contact.email = contact_data["email"]
+        profile_contact.linkedin_id = contact_data["linkedin_id"]
+        profile_contact.phone = contact_data["phone"]
+        profile_contact.company = contact_data["company"]
+        profile_contact.status = "completed"
+        db.commit()
+        db.refresh(profile_contact)
+        created_count += 1
+
+    # Ensure all upserted contacts are marked as completed
+    all_upserted_contacts = (
+        db.query(Contact)
+        .filter(Contact.job_id == int(job_id), Contact.hubspot_id.isnot(None))
+        .all()
+    )
+    for contact in all_upserted_contacts:
+        contact.status = "completed"
+
+    # Update push job status to completed
+    push_job.status = "completed"
+    push_job.created_count = created_count
+    push_job.updated_count = updated_count
+    push_job.updated_at = datetime.now()
+
+    db.commit()
+    db.close()
 
 
 @app.post("/push")
